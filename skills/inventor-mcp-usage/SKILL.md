@@ -17,6 +17,30 @@ Inventor Professional 2027.1 on 2026-11-17, unless marked otherwise.
 
 Run through this once per session. Each item caused a real failure.
 
+0. **Use the registered MCP tools, not scripts.** The server is registered with the
+   MCP client and its tools appear as `mcp__inventor__*` (they may be deferred: load them
+   with ToolSearch, e.g. `select:mcp__inventor__connect,mcp__inventor__execute_python`).
+   Registration that works on this machine:
+   ```json
+   {
+     "mcpServers": {
+       "inventor": {
+         "command": "C:/Inventor 27 MCP/.venv/Scripts/python.exe",
+         "args": ["-m", "src.server"],
+         "cwd": "C:/Inventor 27 MCP"
+       }
+     }
+   }
+   ```
+   Point `command` at the **venv** Python (it has `mcp<2`); plain `python` may have
+   mcp 2.x. `cwd` must be the repo root for `-m src.server` to resolve. The server then
+   runs once per session and keeps its COM connection, `execute_python` namespace and
+   open transactions between calls. That is much faster than writing and running a
+   Python script per step, which pays process start-up, imports, reconnection and a
+   shell permission check every time. Only fall back to scripts (section 10) if the
+   `mcp__inventor__*` tools are missing; tell the user, since the registration needs a
+   new session to take effect.
+   Tool results come back wrapped as JSON, e.g. `{"result":"Connected to running Inventor 2027.1"}`.
 1. **Inventor must be running** (the server can start it, but a cold start is slow
    and may show a licence or "What's new" dialog that blocks COM).
 2. **The server must import.** It is written for the `mcp` 1.x SDK
@@ -50,8 +74,8 @@ Run through this once per session. Each item caused a real failure.
 
 ## 2. How the server works
 
-- FastMCP over stdio: `python -m src.server` from the repo root (`.mcp.json` sets
-  `cwd`). One module-level `InventorConnection` (`inv`) holds the COM `Application`.
+- FastMCP over stdio, started by the MCP client from the registration above
+  (venv Python, `-m src.server`, `cwd` = repo root). One module-level `InventorConnection` (`inv`) holds the COM `Application`.
 - `src/server.py` = thin MCP tool layer. `src/inventor_api.py` = the real logic.
 - **All tool arguments are millimetres and degrees.** COM works in centimetres and
   radians internally; the wrapper converts. Inside `execute_python` you are on raw
@@ -295,7 +319,8 @@ confirmed section 6.1.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Server dies at import: `No module named 'mcp.server.fastmcp'` | `mcp` 2.x installed | `pip install "mcp[cli]<2"` in the venv |
+| No `mcp__inventor__*` tools in the session | Server not registered, or registered after the session started | Add the registration from section 1 and start a new session |
+| Server dies at import: `No module named 'mcp.server.fastmcp'` | `mcp` 2.x installed, or registration uses system `python` | `pip install "mcp[cli]<2"` in the venv and point `command` at the venv Python |
 | Tool call hangs, no error | Modal Inventor dialog (Style Conflict, licence, file resolve) | `app.SilentOperation = True`; find and close the dialog; close half-made doc |
 | New "metric" part has sheet-metal tools / Flat Pattern | Template fallback picked `Sheet Metal.ipt` | Pass `TemplatesPath + "Standard.ipt"` |
 | `Translator not found: Autodesk Inventor STEP Translator` | 2027 renamed translators | `ApplicationAddIns.ItemById(<ClassId>)` + `Activate()` |
@@ -312,8 +337,11 @@ confirmed section 6.1.
 
 - Workspace: `C:\Inventor 27 MCP`. Put test output in `test_output\`; `*.ipt`,
   `*.iam`, `*.idw` are gitignored, but `.dwg`, `.pdf`, `.step` are not, so do not commit them.
-- Run ad-hoc scripts with the venv: `.venv\Scripts\python.exe -u script.py`, importing
-  `from src import server as s` and calling the tool functions directly (`s.extrude(10)`).
-  This exercises exactly the code the MCP tools run, without an MCP client.
+- Normal path: call the `mcp__inventor__*` tools directly (section 1, item 0).
+- Fallback only when the tools are not registered in the session: run scripts with the
+  venv, `.venv\Scripts\python.exe -u script.py`, importing `from src import server as s`
+  and calling the tool functions (`s.extrude(10)`). Same code path as the tools, but
+  every step is a new process, so it is slow. Use `python -u` (or `flush=True`) and a
+  `timeout` so a hung dialog does not leave you waiting blind.
 - Leave `SilentOperation` off when you finish, and leave the user's own documents
   exactly as you found them.
