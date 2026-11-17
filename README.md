@@ -57,15 +57,17 @@ Claude: creates sketch → hexagon → extrude → tapped M16×2 hole →
 
 ## Skills (optional, recommended)
 
-The `skills/` directory contains two [Agent Skills](https://code.claude.com/docs/en/skills) that teach Claude the workflow and the Inventor 2026 API quirks:
+The `skills/` directory contains three [Agent Skills](https://code.claude.com/docs/en/skills) that teach Claude the workflow and the Inventor 2026 API quirks:
 
 - **inventor-modeling** — core patterns: units, sketch discipline, hole placement, sheet metal, diagnostic verification, common failure modes
 - **inventor-din-parts** — parametric recipes for DIN/ISO standard parts (hex nuts DIN 934, bolts DIN 933, washers DIN 125, flanges DIN 2573) with dimension tables
+- **inventor-mcp-usage** — operating manual for the server itself: startup checks, full tool reference, a worked build, drawings via `execute_python`, and Inventor 2027 incompatibilities with workarounds
 
 Install by copying into your skills directory:
 ```
 cp -r skills/inventor-modeling ~/.claude/skills/
 cp -r skills/inventor-din-parts ~/.claude/skills/
+cp -r skills/inventor-mcp-usage ~/.claude/skills/
 ```
 
 ## Why this exists
