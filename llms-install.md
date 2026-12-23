@@ -24,7 +24,7 @@ Step-by-step setup of the inventor-mcp server. Follow in order.
 
 2. Install Python dependencies:
    ```powershell
-   pip install "mcp[cli]" pywin32
+   pip install "mcp[cli]<2" pywin32
    ```
 
 3. Register the MCP server in the client's MCP configuration. The server uses
@@ -52,9 +52,16 @@ Step-by-step setup of the inventor-mcp server. Follow in order.
 
 Ask the agent to run:
 1. `connect` → should report the Inventor version
-2. `create_part` with `template="metric"` → creates an empty part
-3. `create_sketch` with `plane="XY"` → `draw_circle` (diameter=50) → `extrude` (distance=10)
-4. `inspect` → should show one extrusion, volume ≈ 19 635 mm³
+2. `run_script` with this code → `{"ok": true, "result": 19634.954}`
+   ```python
+   cad.new_part("Smoke test")
+   cad.extrude(cad.sketch("XY").circle(50), 10)
+   result = cad.volume()
+   ```
+3. `inspect` → should show one extrusion, volume ≈ 19 635 mm³
+
+`script_docs` lists every function a script can call. For one tool per operation
+instead, set `INVENTOR_MCP_TOOLS=full` in the server's `env`.
 
 ## Common issues
 

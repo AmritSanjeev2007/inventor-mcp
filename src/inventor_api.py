@@ -1,5 +1,7 @@
 """Wrapper around Autodesk Inventor COM API."""
 
+import contextlib
+import glob
 import os
 import win32com.client
 import pythoncom
@@ -20,6 +22,18 @@ kNewBodyOperation = 20485
 
 # DocumentTypeEnum
 kPartDocumentObject = 12290
+DOCUMENT_TYPES = {
+    12290: "part", 12291: "assembly", 12292: "drawing", 12293: "presentation",
+}
+
+# Translator add-ins by class id: display names changed in 2027, ids did not.
+TRANSLATORS = {
+    "STEP": "{90AF7F40-0C01-11D5-8E83-0010B541CD80}",
+    "IGES": "{90AF7F44-0C01-11D5-8E83-0010B541CD80}",
+    "SAT": "{89162634-02B6-11D5-8E80-0010B541CD80}",
+    "STL": "{533E9A98-FC3B-11D4-8E7E-0010B541CD80}",
+}
+kFileBrowseIOMechanism = 13059
 
 # DimensionOrientationEnum (from Inventor 2026 type library — NOT 40706/40707/40708!)
 kHorizontalDim = 19201
@@ -27,9 +41,59 @@ kVerticalDim   = 19202
 kAlignedDim    = 19203
 
 
+class NoDocumentError(RuntimeError):
+    """Inventor is running with no document open."""
+
+
+def find_template(templates_path: str, template: str) -> str:
+    """Resolve 'metric', 'english', 'sheet_metal' or a path to an .ipt template.
+
+    TemplatesPath differs per Inventor project: it may hold Metric and English
+    subfolders, or point straight at one of them, or hold only plain names.
+    """
+    if template.lower().endswith(".ipt"):
+        if not os.path.exists(template):
+            raise RuntimeError(f"Template not found: {template}")
+        return template
+
+    kind = template.lower()
+    if kind in ("sheet_metal", "sheetmetal", "sm"):
+        patterns = ["**/Sheet Metal (mm).ipt", "**/Metric/Sheet Metal.ipt", "Sheet Metal.ipt"]
+    elif kind == "metric":
+        patterns = ["**/Standard (mm).ipt", "**/Metric/Standard.ipt", "Standard.ipt"]
+    elif kind == "english":
+        patterns = ["**/Standard (in).ipt", "**/English/Standard.ipt", "Standard.ipt"]
+    else:
+        raise ValueError(
+            f"Unknown template '{template}': use metric, english, sheet_metal or an .ipt path")
+    # A bare "Standard.ipt" in a folder of the other unit system is the wrong template.
+    folder = os.path.basename(os.path.normpath(templates_path)).lower()
+    if folder == ("metric" if kind == "english" else "english"):
+        patterns.pop()
+    for pattern in patterns:
+        found = sorted(glob.glob(os.path.join(glob.escape(templates_path), pattern),
+                                 recursive=True))
+        if found:
+            return found[0]
+    raise RuntimeError(
+        f"No {kind} template in {templates_path}. Pass the full path to an .ipt template.")
+
+
 class InventorConnection:
     def __init__(self):
         self._app = None
+        self.created_docs: list = []  # parts made by scripts, which may be closed again
+
+    @contextlib.contextmanager
+    def quiet(self):
+        """Suppress Inventor dialogs: a modal one blocks the COM call forever."""
+        app = self.app
+        previous = app.SilentOperation
+        app.SilentOperation = True
+        try:
+            yield
+        finally:
+            app.SilentOperation = previous
 
     @property
     def app(self):
@@ -66,78 +130,9 @@ class InventorConnection:
     # ---------- Document management ----------
 
     def create_part(self, name: str | None = None, template: str = "metric") -> str:
-        import glob
-
-        templates_path = self.app.FileLocations.TemplatesPath
-
-        if template.lower() in ("sheet_metal", "sheetmetal", "sm"):
-            # Sheet Metal template (metric mm)
-            candidates_patterns = [
-                os.path.join(templates_path, "Metric", "Sheet Metal (mm).ipt"),
-                os.path.join(templates_path, "**", "Sheet Metal (mm).ipt"),
-                os.path.join(templates_path, "Sheet Metal.ipt"),
-            ]
-            template_file = None
-            for pattern in candidates_patterns:
-                if "*" in pattern:
-                    found = glob.glob(pattern, recursive=True)
-                    if found:
-                        template_file = found[0]
-                        break
-                elif os.path.exists(pattern):
-                    template_file = pattern
-                    break
-            if template_file is None:
-                raise RuntimeError(f"Cannot find Sheet Metal template in {templates_path}")
-        elif template.lower() == "metric":
-            # Search for metric template (mm)
-            candidates_patterns = [
-                os.path.join(templates_path, "Metric", "Standard (mm).ipt"),
-                os.path.join(templates_path, "Metric", "Standard.ipt"),
-                os.path.join(templates_path, "**", "Standard (mm).ipt"),
-            ]
-            template_file = None
-            for pattern in candidates_patterns:
-                if "*" in pattern:
-                    found = glob.glob(pattern, recursive=True)
-                    if found:
-                        template_file = found[0]
-                        break
-                elif os.path.exists(pattern):
-                    template_file = pattern
-                    break
-            if template_file is None:
-                # Fallback: any .ipt template
-                fallback = glob.glob(os.path.join(templates_path, "**", "*.ipt"), recursive=True)
-                if fallback:
-                    template_file = fallback[0]
-                else:
-                    raise RuntimeError(f"Cannot find metric template in {templates_path}")
-        elif template.lower() == "english":
-            candidates_patterns = [
-                os.path.join(templates_path, "en-US", "Standard.ipt"),
-                os.path.join(templates_path, "Standard.ipt"),
-                os.path.join(templates_path, "**", "Standard.ipt"),
-            ]
-            template_file = None
-            for pattern in candidates_patterns:
-                if "*" in pattern:
-                    found = glob.glob(pattern, recursive=True)
-                    if found:
-                        template_file = found[0]
-                        break
-                elif os.path.exists(pattern):
-                    template_file = pattern
-                    break
-            if template_file is None:
-                raise RuntimeError(f"Cannot find English template in {templates_path}")
-        else:
-            # template is a direct file path
-            template_file = template
-            if not os.path.exists(template_file):
-                raise RuntimeError(f"Template not found: {template_file}")
-
-        doc = self.app.Documents.Add(12290, template_file, True)
+        template_file = find_template(self.app.FileLocations.TemplatesPath, template)
+        with self.quiet():
+            doc = self.app.Documents.Add(kPartDocumentObject, template_file, True)
         if name:
             try:
                 doc.DisplayName = name
@@ -148,7 +143,7 @@ class InventorConnection:
     def active_document(self):
         doc = self.app.ActiveDocument
         if doc is None:
-            raise RuntimeError("No active document open in Inventor.")
+            raise NoDocumentError("No active document open in Inventor.")
         return doc
 
     def active_part(self):
@@ -163,9 +158,13 @@ class InventorConnection:
         doc = self.active_document()
         if path:
             path = os.path.abspath(path)
-            doc.SaveAs(path, False)
+            with self.quiet():
+                doc.SaveAs(path, False)
             return f"Saved as: {path}"
-        doc.Save()
+        if not doc.FullFileName:
+            raise ValueError("This document has never been saved: give a path.")
+        with self.quiet():
+            doc.Save()
         return f"Saved: {doc.FullFileName}"
 
     def export_document(self, path: str, format: str = "STEP") -> str:
@@ -173,38 +172,26 @@ class InventorConnection:
         path = os.path.abspath(path)
 
         format_upper = format.upper()
-        if format_upper == "STEP":
-            translator = "Autodesk Inventor STEP Translator"
-        elif format_upper == "STL":
-            translator = "Autodesk Inventor STL Translator"
-        elif format_upper == "SAT":
-            translator = "Autodesk Inventor SAT Translator"
-        elif format_upper == "IGES":
-            translator = "Autodesk Inventor IGES Translator"
-        else:
-            raise ValueError(f"Unsupported format: {format}. Use STEP, STL, SAT, or IGES.")
+        if format_upper not in TRANSLATORS:
+            raise ValueError(f"Unsupported format: {format}. Use {', '.join(TRANSLATORS)}.")
+        if not os.path.isdir(os.path.dirname(path)):
+            raise ValueError(f"Folder does not exist: {os.path.dirname(path)}")
 
-        context = self.app.TransientObjects.CreateTranslationContext()
-        context.Type = 13059  # kFileBrowseIOMechanism
-        options = self.app.TransientObjects.CreateNameValueMap()
-        data_medium = self.app.TransientObjects.CreateDataMedium()
+        translator = self.app.ApplicationAddIns.ItemById(TRANSLATORS[format_upper])
+        if not translator.Activated:
+            translator.Activate()
+        objects = self.app.TransientObjects
+        context = objects.CreateTranslationContext()
+        context.Type = kFileBrowseIOMechanism
+        options = objects.CreateNameValueMap()
+        data_medium = objects.CreateDataMedium()
         data_medium.FileName = path
-
-        addins = self.app.ApplicationAddIns
-        found = None
-        for i in range(1, addins.Count + 1):
-            addin = addins.Item(i)
-            if hasattr(addin, "DisplayName") and translator.lower() in addin.DisplayName.lower():
-                found = addin
-                break
-
-        if found is None:
-            raise RuntimeError(f"Translator not found: {translator}")
-
-        if hasattr(found, "SaveCopyAs"):
-            found.SaveCopyAs(doc, context, options, data_medium)
-        else:
-            doc.SaveAs(path, False)
+        before = os.stat(path).st_mtime_ns if os.path.exists(path) else None
+        with self.quiet():
+            translator.SaveCopyAs(doc, context, options, data_medium)
+        # With dialogs suppressed a failed export can return without an error.
+        if not os.path.exists(path) or os.stat(path).st_mtime_ns == before:
+            raise RuntimeError(f"Inventor reported no error but did not write {path}")
 
         return f"Exported to: {path} ({format_upper})"
 
@@ -712,8 +699,8 @@ class InventorConnection:
 
     def inspect(self) -> dict:
         """Compact one-call snapshot of the active part."""
+        comp = self.active_part()
         doc = self.active_document()
-        comp = doc.ComponentDefinition
         info: dict = {"document": doc.DisplayName}
         try:
             body = comp.SurfaceBodies.Item(1)
@@ -768,8 +755,8 @@ class InventorConnection:
     def list_faces(self, body_index: int = 1, min_area: float = 0, max_count: int = 60) -> str:
         """Compact face table: '[i] Plane A=90000 c=(0.0,225.0,12.5)' one per line.
         min_area in mm²."""
-        type_names = {5890: "Plane", 5891: "Cyl", 5892: "Cone", 5893: "Cone",
-                      5894: "Sphere", 5895: "Torus"}
+        type_names = {5890: "Plane", 5891: "Cyl", 5892: "EllCyl", 5893: "Cone",
+                      5894: "EllCone", 5895: "Torus", 5896: "Sphere", 5897: "Spline"}
         body = self.active_part().SurfaceBodies.Item(body_index)
         lines = []
         for i in range(1, body.Faces.Count + 1):
@@ -1042,15 +1029,28 @@ class InventorConnection:
 
     def get_document_info(self) -> dict:
         doc = self.active_document()
-        comp = doc.ComponentDefinition
+        kind = DOCUMENT_TYPES.get(doc.DocumentType, "other")
         info = {
             "name": doc.DisplayName,
             "full_path": doc.FullFileName,
             "type": str(doc.DocumentType),
+            "kind": kind,
+        }
+        if kind == "drawing":
+            sheets = doc.Sheets
+            info["sheets"] = [
+                {"name": sheets.Item(i).Name, "views": sheets.Item(i).DrawingViews.Count}
+                for i in range(1, sheets.Count + 1)]
+        if kind == "assembly":
+            info["components_count"] = doc.ComponentDefinition.Occurrences.Count
+        if kind != "part":
+            return info
+        comp = doc.ComponentDefinition
+        info.update({
             "sketches_count": comp.Sketches.Count,
             "features_count": comp.Features.Count if hasattr(comp.Features, "Count") else 0,
             "bodies_count": comp.SurfaceBodies.Count,
-        }
+        })
         if comp.SurfaceBodies.Count > 0:
             body = comp.SurfaceBodies.Item(1)
             info["edges_count"] = body.Edges.Count
@@ -1206,7 +1206,10 @@ class InventorConnection:
         body = comp.SurfaceBodies.Item(body_index)
         for i in range(1, body.Edges.Count + 1):
             e = body.Edges.Item(i)
-            sv, ev = e.StartVertex.Point, e.StopVertex.Point
+            try:
+                sv, ev = e.StartVertex.Point, e.StopVertex.Point
+            except Exception:
+                continue  # closed curve (full circle): no vertices
             mx = (sv.X + ev.X) / 2 * 10
             my = (sv.Y + ev.Y) / 2 * 10
             mz = (sv.Z + ev.Z) / 2 * 10
@@ -1234,7 +1237,7 @@ class InventorConnection:
         Useful for: finding a panel face to sketch on for sheet metal Cut.
         Centroid is computed as the average of the face's vertices.
 
-        surface_type: 5890=Plane (default), 5891=Cylinder, 5892=Cone, 5893=Sphere, 5894=Torus
+        surface_type: 5890=Plane (default), 5891=Cylinder, 5893=Cone, 5895=Torus, 5896=Sphere
         min_area: filter out small auxiliary faces (mm²)
         tolerance: how close the centroid must be (mm)
         """

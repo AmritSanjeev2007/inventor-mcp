@@ -11,7 +11,14 @@ Any task involving the inventor-mcp server: `mcp__inventor__connect`, `create_pa
 
 Keep explanations concrete; the result that matters is the model in Inventor, not the code.
 
-## Token-efficient workflow (USE THESE FIRST)
+## Prefer `run_script`
+
+By default the server exposes `run_script` and `script_docs` instead of one tool per
+operation: see section 0 of `inventor-mcp-usage`. The modelling rules below still apply.
+The single-operation tools need `INVENTOR_MCP_TOOLS=full`; in a script the same calls are
+`inv.<name>(...)`.
+
+## Token-efficient workflow (full toolset)
 
 The MCP server has power tools that replace ad-hoc console scripts:
 

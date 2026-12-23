@@ -5,6 +5,40 @@ description: How to operate the inventor-mcp server end to end against a live Au
 
 # Using the inventor-mcp server
 
+## 0. Script mode comes first
+
+The server's default toolset is `run_script`, `script_docs` and a few quick checks
+(`connect, status, inspect, list_faces, list_edges, save_document, export_document,
+reload_api`). Work like this:
+
+1. `script_docs()` for the index, then `script_docs("hole, faces")` for what you will use.
+2. Send **one script** that finds the geometry, changes it and checks the outcome.
+   Assign what you want back to `result` (or print it). Nothing else is returned.
+3. Read `ok`. On failure the reply gives the line and the model is as it was before.
+
+```python
+v0 = cad.volume()
+top = cad.face(normal="+z", z=10)
+cad.hole(top, (30, 15, 10), diameter=5.5, cbore=(10, 5.5))
+result = cad.volume() - v0
+```
+
+- `cad` is in **mm and degrees**. `app` and `tg` are raw COM, in **cm and radians**.
+- Faces and edges go stale after every feature (`StaleReferenceError`): query again.
+  Pass all edges of one fillet or chamfer in one call.
+- Blind holes and pockets add their own flat faces, so `cad.face(normal="+z")` soon
+  matches several. Add `z=`, or take `cad.faces(normal="+z")[0]`, the largest.
+- On a face sketch give positions as model `(x, y, z)`: Inventor picks that sketch's axes.
+- A successful script is one Undo step. Saves and exports are not undone on failure, so
+  do them last. `cad.close()` closes only parts made with `cad.new_part()`.
+- Every script runs with Inventor's dialogs suppressed, and variables do not carry over.
+- The older operations are all in scripts as `inv.<name>(...)`, for example `inv.flange(...)`.
+
+Below, the single-operation tools and `execute_python` exist only when the server runs
+with `INVENTOR_MCP_TOOLS=full`. Snippets marked `execute_python` also run in `run_script`
+if you use `cad.doc` and `cad.comp` for `doc` and `comp`, drop any `.Close(...)` call, and
+leave out `SilentOperation`, which the script runner sets for you.
+
 This skill is the operating manual: how to get the server running, which tool to
 reach for, how to check each step worked, and what is different on Inventor 2027.
 The modelling craft (how to sketch, place holes, chamfer, do sheet metal) lives in
@@ -50,7 +84,7 @@ Run through this once per session. Each item caused a real failure.
    ```
    .venv\Scripts\python.exe -m pip install "mcp[cli]<2"
    ```
-   `pyproject.toml` says `mcp[cli]>=1.0.0`, so any fresh install pulls 2.x and breaks.
+   `pyproject.toml` now pins `<2`, so this only bites a manual `pip install`.
 3. **Look at what the user already has open, and do not touch it.** The user often has
    their own coursework parts and drawings open. Never close, save, or modify a
    document you did not create. Check with:
@@ -103,10 +137,10 @@ Run through this once per session. Each item caused a real failure.
 | Tool | Notes |
 |---|---|
 | `connect(visible=True)` | Attaches to running Inventor, else starts it. Returns the version, e.g. `Connected to running Inventor 2027.1`. |
-| `status()` | JSON info on the active document. **Crashes with `AttributeError ... ComponentDefinition` when the active document is a drawing** (it only catches RuntimeError). Use `execute_python` to inspect drawings. |
-| `create_part(name, template)` | `template` = `"metric"`, `"english"`, `"sheet_metal"`, or a full path to an .ipt. **On this machine pass the full path** (section 6.2). |
+| `status()` | JSON info on the active document. Works for parts, assemblies and drawings (`kind` says which). |
+| `create_part(name, template)` | `template` = `"metric"`, `"english"`, `"sheet_metal"`, or a full path to an .ipt. Never falls back to a sheet-metal template (section 6.2). |
 | `save_document(path)` | With a path: SaveAs (fails if that file is already open under the same name). Empty: Save in place. |
-| `export_document(path, format)` | STEP/STL/SAT/IGES. **Broken on 2027** (section 6.4); use the execute_python export snippet. |
+| `export_document(path, format)` | STEP/STL/SAT/IGES. Raises if no file was written. |
 
 ### Sketching (latest sketch unless `sketch_index` given)
 `create_sketch(plane="XY"|"XZ"|"YZ", face_index=0, offset=0)`,
@@ -214,14 +248,16 @@ Facts:
 - `dwg.SaveAs("...pdf", True)` exports a PDF directly; no translator setup needed.
 - The project's drawing template is `Standard.dwg` (a University of Bath A2 title
   block). There is no `.idw` template in that folder, so save drawings as `.dwg`.
-- Once a drawing is the active document, `status()` crashes and `execute_python`'s
-  `comp`/`body` keep their values from the **previous** call (the namespace persists and the
-  drawing has no ComponentDefinition). Re-activate the part (`part.Activate()`)
+- Once a drawing is the active document, `comp` and `body` are None and part tools
+  refuse to run. Re-activate the part (`part.Activate()`)
   before calling part tools again.
 - Hidden-line style on a 1:1 A2 sheet makes a small part look tiny. Use scale 2.0 for
   parts under about 100 mm.
 
 ## 6. Inventor 2027 differences and the lessons behind them
+
+**6.2 to 6.5 are fixed in the server since version 0.2.0.** The notes stay for anyone
+on an older copy or calling COM directly.
 
 ### 6.1 Enums: unchanged
 Every constant hard-coded in `inventor_api.py` matches the 2027 type library:

@@ -12,19 +12,20 @@ Claude: creates sketch → hexagon → extrude → tapped M16×2 hole →
 
 ## Features
 
-- **34 MCP tools**: sketching, extrude/revolve, native hole features (drilled / tapped / counterbore), fillets, chamfers, circular patterns, sheet metal (Face / Flange / Cut with Flat Pattern support), parameters
-- **`execute_python` power tool** — run arbitrary Python against the live COM connection with a persistent namespace (escape hatch for anything not covered by dedicated tools)
-- **Auto-reporting** — every feature operation returns a volume/topology delta (`Hole1 | V 23497 (-503 mm³) | F7 E14`), so the AI can self-verify each step
-- **Transactions** — wrap multi-step builds, roll back everything with one call
-- **Hot reload** — edit the API wrapper and reload without restarting the MCP client
-- **Topology helpers** — find edges/faces by coordinates instead of guessing indices
+- **Script mode** — the agent sends one Python script with `run_script`; it runs next to Inventor and returns only what the script prints or assigns to `result`. See [Script mode](#script-mode)
+- **Millimeter script API (`cad`)** — sketches, extrude/revolve, holes (drilled / tapped / counterbore / countersink), fillets, chamfers, patterns, parameters, and finding faces and edges by type, direction, position or size
+- **On-demand docs** — `script_docs` returns a one-line index or the details of the functions asked for, so 10 tool definitions are loaded instead of 38
+- **All or nothing** — a script that fails is rolled back and the reply names the failing line; a script that succeeds is a single Undo step
+- **Self-checking features** — a cut or hole that removes nothing, or a feature Inventor marks as failed, is an error rather than a silent no-op
+- **Full toolset (optional)** — one tool per operation plus the unrestricted `execute_python`, with `INVENTOR_MCP_TOOLS=full`
+- **Hot reload** — edit the API modules and reload without restarting the MCP client
 - **Parametric discipline** — projected origin points, symmetry constraints, dimensioned sketches that survive parameter changes
 
 ## Requirements
 
-- Windows with **Autodesk Inventor** (developed and tested on Inventor 2026; older versions may need enum adjustments — see [docs/inventor-api-notes.md](docs/inventor-api-notes.md))
+- Windows with **Autodesk Inventor** (developed on Inventor 2026, tested on 2027.1; older versions may need enum adjustments — see [docs/inventor-api-notes.md](docs/inventor-api-notes.md))
 - **Python 3.12+**
-- `pip install "mcp[cli]" pywin32`
+- `pip install "mcp[cli]<2" pywin32` (version 2 of the MCP library is not supported)
 
 ## Installation
 
@@ -35,7 +36,7 @@ Claude: creates sketch → hexagon → extrude → tapped M16×2 hole →
 
 2. Install dependencies:
    ```
-   pip install "mcp[cli]" pywin32
+   pip install "mcp[cli]<2" pywin32
    ```
 
 3. Register the server with your MCP client. For Claude Code, add to `.mcp.json` in your project root (see `.mcp.json.example`):
@@ -54,6 +55,40 @@ Claude: creates sketch → hexagon → extrude → tapped M16×2 hole →
 4. Start Inventor, then ask your AI assistant to build something.
 
 > **Do NOT use `win32com.client.gencache.EnsureDispatch`** in your own scripts against the same Python install — the generated `gen_py` cache breaks `GetActiveObject`. If it happens: delete `%LOCALAPPDATA%\Temp\gen_py`. See the API notes for the full story.
+
+## Script mode
+
+```python
+# run_script
+cad.new_part("Plate")
+cad.extrude(cad.sketch("XY").rectangle(80, 50), 10)
+cad.fillet(cad.edges(parallel="z"), 5)
+top = cad.face(normal="+z")
+cad.hole(top, [(-28, 0, 10), (28, 0, 10)], thread="M6")
+result = {"volume": cad.volume(), "size": cad.bbox()["size"]}
+```
+```json
+{"ok": true, "result": {"volume": 39405.628, "size": [80.0, 50.0, 10.0]}}
+```
+
+A failing script returns the line and leaves the model as it was:
+```json
+{"ok": false,
+ "error": {"type": "CadError", "message": "hole position (30, 15, 3) is -7.000 mm off the face plane", "raised_in": "hole", "line": 2, "code": "cad.hole(top, (30, 15, 3), diameter=4)"},
+ "model": "rolled back: nothing the script did to the model was kept"}
+```
+
+**Limits.** Output is capped (6,000 characters by default) and scripts are stopped after 60 s by default. The time limit is checked between script lines, so it cannot interrupt a single Inventor operation that hangs. Imports are restricted, there is no direct file access, and closing documents or quitting Inventor is blocked.
+
+**These limits prevent accidents. They are not a security boundary.** Scripts run inside the server process with live Inventor objects, so only run scripts from an agent you trust. Files written with `cad.save` or `cad.export` are not removed by a rollback; the reply lists them.
+
+### Choosing the toolset
+
+`run_script` and nine small tools (`script_docs`, `connect`, `status`, `inspect`, `list_faces`, `list_edges`, `save_document`, `export_document`, `reload_api`) are the default. To get the single-operation tools back as well, add this to the server's entry in your MCP configuration:
+```json
+"env": { "INVENTOR_MCP_TOOLS": "full" }
+```
+Those operations are also reachable from scripts without the full toolset, as `inv.<name>(...)`.
 
 ## Skills (optional, recommended)
 
@@ -85,9 +120,12 @@ Inventor's COM API documentation is wrong or silent about many things in recent 
 
 ```
 src/server.py        FastMCP server — tool definitions (stdio transport)
+src/script_engine.py Runs a script: checks, transaction, time and output limits
+src/script_api.py    The `cad` API and its on-demand docs
 src/inventor_api.py  InventorConnection — COM wrapper, all geometry logic (mm units)
 skills/              Agent Skills for Claude
 docs/                Hard-won API knowledge
+tests/               test_offline.py (no Inventor needed), live_check.py (scratch parts)
 ```
 
 ## Contributing
