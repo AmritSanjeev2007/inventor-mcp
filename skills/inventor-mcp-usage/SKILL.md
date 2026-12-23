@@ -53,7 +53,7 @@ Run through this once per session. Each item caused a real failure.
 
 0. **Use the registered MCP tools, not scripts.** The server is registered with the
    MCP client and its tools appear as `mcp__inventor__*` (they may be deferred: load them
-   with ToolSearch, e.g. `select:mcp__inventor__connect,mcp__inventor__execute_python`).
+   with ToolSearch, e.g. `select:mcp__inventor__connect,mcp__inventor__run_script,mcp__inventor__script_docs`).
    Registration that works on this machine:
    ```json
    {
@@ -317,8 +317,7 @@ print("exported")
 ```
 
 ### 6.5 `status()` and drawings
-See section 5: `status()` assumes a part. Use `execute_python` for anything with a
-drawing or assembly active.
+Before 0.2.0, `status()` assumed a part and crashed with a drawing or assembly active.
 
 ## 7. Reading enum values without gencache
 

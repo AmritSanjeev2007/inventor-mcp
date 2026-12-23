@@ -798,7 +798,8 @@ class ScriptAPI:
             _choice(axis, {k.lower(): v for k, v in _WORK_AXIS.items()}, "axis"))
         patterns = self.comp.Features.CircularPatternFeatures
         return self._feature(
-            lambda: patterns.Add(col, ax, True, count, math.radians(angle), True, 47363),
+            lambda: patterns.Add(col, ax, True, count, math.radians(angle), True,
+                                 _api.kIdenticalCompute),
             "circular pattern")
 
     # ----- editing -----

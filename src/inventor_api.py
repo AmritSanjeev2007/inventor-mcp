@@ -35,6 +35,9 @@ TRANSLATORS = {
 }
 kFileBrowseIOMechanism = 13059
 
+# PatternComputeTypeEnum. Optimized (47363) fails on joined features such as ribs.
+kIdenticalCompute = 47361
+
 # DimensionOrientationEnum (from Inventor 2026 type library — NOT 40706/40707/40708!)
 kHorizontalDim = 19201
 kVerticalDim   = 19202
@@ -980,7 +983,7 @@ class InventorConnection:
             count,       # Count
             angle_rad,   # Angle (radians, total span)
             True,        # FitWithinAngle — distribute evenly within angle
-            47363,       # ComputeType = kOptimizedCompute (default)
+            kIdenticalCompute,
         )
 
         return (

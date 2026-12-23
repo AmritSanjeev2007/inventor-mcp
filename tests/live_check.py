@@ -156,6 +156,14 @@ check("revolve", near(v[0], math.pi * (900 - 25) * 8), r)
 check("pattern", near(v[1], -5 * math.pi * 4.5 ** 2 * 10) and v[3] == 6, r)
 check("hexagon across flats", near(v[2], -(math.sqrt(3) / 2 * 400) * 10), r)
 
+r = run("""
+sk = cad.sketch("XZ").profile([(10, 0, 10), (30, 0, 10), (10, 0, 25)])
+rib = cad.extrude(sk, 4, direction="symmetric")
+result = [rib.volume_change, cad.circular_pattern(rib, 4).volume_change]
+""")
+v = r.get("result") or [1, 0]
+check("pattern of a joined rib", near(v[1], 3 * v[0], 1), r)
+
 # ----- files, and the 2027 fixes -----
 for ext in ("step", "stl", "sat", "iges"):
     path = os.path.join(tmp, "part." + ext)
